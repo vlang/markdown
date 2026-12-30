@@ -33,7 +33,7 @@ fn renderer_leave_span_cb(typ MD_SPANTYPE, detail voidptr, mut renderer Renderer
 }
 
 fn renderer_text_cb(typ MD_TEXTTYPE, text &char, size u32, mut renderer Renderer) int {
-	s := unsafe { text.vstring_with_len(int(size)) }
+	s := unsafe { tos(&u8(text), int(size)) }
 	renderer.text(typ, s) or { return 1 }
 	return 0
 }
