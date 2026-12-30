@@ -53,7 +53,10 @@ fn (mut pt PlaintextRenderer) debug_log(msg string) {
 }
 
 pub fn to_plain(input string) string {
-	mut pt_renderer := PlaintextRenderer{}
+	cap := if input.len > 150 { input.len + 32 } else { 200 }
+	mut pt_renderer := PlaintextRenderer{
+		writer: strings.new_builder(cap)
+	}
 	out := render(input, mut pt_renderer) or { '' }
 	return out
 }

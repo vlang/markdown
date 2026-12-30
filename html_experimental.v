@@ -66,12 +66,55 @@ pub fn (t ContentTransformerFn) transform_content(parent ParentType, text string
 
 pub fn (mut t ContentTransformerFn) config_set(key string, val string) {}
 
+@[direct_array_access]
+fn write_html_escaped(mut wr strings.Builder, s string, escape_quotes bool) {
+	mut last := 0
+	for i := 0; i < s.len; i++ {
+		c := s[i]
+		mut esc := ''
+		match c {
+			`&` {
+				esc = '&amp;'
+			}
+			`<` {
+				esc = '&lt;'
+			}
+			`>` {
+				esc = '&gt;'
+			}
+			`"` {
+				if escape_quotes {
+					esc = '&quot;'
+				}
+			}
+			`'` {
+				if escape_quotes {
+					esc = '&#39;'
+				}
+			}
+			else {}
+		}
+		if esc.len > 0 {
+			if i > last {
+				wr.write_string(s[last..i])
+			}
+			wr.write_string(esc)
+			last = i + 1
+		}
+	}
+	if last == 0 {
+		wr.write_string(s)
+	} else if last < s.len {
+		wr.write_string(s[last..])
+	}
+}
+
 fn tos_attribute(attr &C.MD_ATTRIBUTE, mut wr strings.Builder) {
 	for i := 0; unsafe { attr.substr_offsets[i] } < attr.size; i++ {
 		typ := unsafe { MD_TEXTTYPE(attr.substr_types[i]) }
 		off := unsafe { attr.substr_offsets[i] }
 		size := unsafe { attr.substr_offsets[i + 1] - off }
-		text := unsafe { (&char(attr.text) + off).vstring_with_len(int(size)) }
+		text := unsafe { tos(&u8(attr.text) + off, int(size)) }
 
 		match typ {
 			.md_text_null_char {
@@ -85,7 +128,7 @@ fn tos_attribute(attr &C.MD_ATTRIBUTE, mut wr strings.Builder) {
 				}
 			}
 			else {
-				wr.write_string(html.escape(text))
+				write_html_escaped(mut wr, text, true)
 			}
 		}
 	}
@@ -130,16 +173,18 @@ fn (mut ht HtmlRenderer) render_md_attribute(key string, attr &C.MD_ATTRIBUTE, c
 		return
 	}
 	ht.content_writer.write_string(cfg.prefix)
+	attr_start := ht.content_writer.len
 	tos_attribute(attr, mut ht.content_writer)
+	attr_end := ht.content_writer.len
 	ht.content_writer.write_string(cfg.suffix)
+	raw_attr := ht.content_writer.str()
 	transformed := if parent := ht.parent_stack.peek() {
-		ht.transformer.transform_attribute(parent, key, ht.content_writer.str())
+		ht.transformer.transform_attribute(parent, key, raw_attr)
 	} else {
-		html.escape(ht.content_writer.str())
+		html.escape(raw_attr)
 	}
 	if cfg.setting_key.len != 0 {
-		tos_attribute(attr, mut ht.content_writer)
-		ht.transformer.config_set(cfg.setting_key, ht.content_writer.str())
+		ht.transformer.config_set(cfg.setting_key, raw_attr[attr_start..attr_end])
 	}
 	ht.render_opening_attribute(key, true)
 	ht.writer.write_string(transformed)
@@ -261,15 +306,34 @@ fn (mut ht HtmlRenderer) enter_block(typ MD_BLOCKTYPE, detail voidptr) ? {
 	}
 }
 
+@[direct_array_access]
 fn title_to_id(title string) string {
-	no_amps1 := title.replace('&amp;', '&')
-	no_amps2 := no_amps1.replace('&', 'and')
-	no_spaces := no_amps2.replace(' ', '-')
-	lower := no_spaces.to_lower()
-	a := lower.bytes()
-	allowed := a.filter(it == `-` || it.is_alnum())
-	res := allowed.bytestr()
-	return res
+	mut sb := strings.new_builder(title.len + 4)
+	mut i := 0
+	for i < title.len {
+		c := title[i]
+		if c == `&` {
+			if i + 5 <= title.len && title[i..i + 5] == '&amp;' {
+				sb.write_string('and')
+				i += 5
+				continue
+			}
+			sb.write_string('and')
+			i++
+			continue
+		}
+		if c == ` ` {
+			sb.write_u8(`-`)
+			i++
+			continue
+		}
+		lc := if c >= `A` && c <= `Z` { c + 32 } else { c }
+		if lc == `-` || lc.is_alnum() {
+			sb.write_u8(lc)
+		}
+		i++
+	}
+	return sb.str()
 }
 
 fn (mut ht HtmlRenderer) leave_block(typ MD_BLOCKTYPE, detail voidptr) ? {
@@ -396,7 +460,11 @@ fn (mut ht HtmlRenderer) text(typ MD_TEXTTYPE, text string) ? {
 					}
 				}
 			}
-			ht.writer.write_string(html.escape(text, quote: false))
+			if ht.transformer is DefaultHtmlTransformer {
+				write_html_escaped(mut ht.writer, text, false)
+			} else {
+				ht.writer.write_string(html.escape(text, quote: false))
+			}
 		}
 	}
 }
@@ -406,7 +474,10 @@ fn (mut ht HtmlRenderer) debug_log(msg string) {
 }
 
 pub fn to_html_experimental(input string) string {
-	mut renderer := HtmlRenderer{}
+	cap := if input.len > 150 { input.len + input.len / 4 + 32 } else { 200 }
+	mut renderer := HtmlRenderer{
+		writer: strings.new_builder(cap)
+	}
 	out := render(input, mut renderer) or { '' }
 	return out
 }
